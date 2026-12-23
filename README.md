@@ -1,6 +1,6 @@
 # Description
 
-TensorFlow implementation of the HARNet model for realized volatility forecasting.
+PyTorch implementation of the HARNet model for realized volatility forecasting.
 
 # Publication
 
@@ -13,36 +13,41 @@ Please cite the paper above when using the HARNet package in your research.
 
 # Installation
 
-Clone the repository and use
+This project uses [uv](https://docs.astral.sh/uv/) for environment and dependency management (requires Python 3.11+).
 
-```bash
-pip install -e HARNet/
-```
-
-to install the package.
-
-# Usage
-
-Go to the HARNet root directory
+Clone the repository and sync dependencies:
 
 ```bash
 cd HARNet
+uv sync
 ```
 
-an start single experiments based on one of the preset configuration files
+This creates a `.venv` virtual environment, installs all locked dependencies from `uv.lock`, and installs the `harnet` package in editable mode.
+
+If you prefer not to use `uv`, you can still install the package with pip:
 
 ```bash
-harnet ./configs/RV/RecField_20/HAR20_OLS.in
-harnet ./configs/RV/RecField_20/QLIKE/HARNet20_QLIKE_OLS.in
+pip install -e .
 ```
 
-Start experiments for all preset configuration files
+# Usage
+
+From the `HARNet` root directory, run single experiments based on one of the preset configuration files:
 
 ```bash
-/bin/bash run_all.sh
+uv run harnet ./configs/RV/RecField_20/HAR20_OLS.in
+uv run harnet ./configs/RV/RecField_20/QLIKE/HARNet20_QLIKE_OLS.in
 ```
 
-Results and TensorBoards for all experiments are saved in the ./HARNet/results folder.
+Start experiments for all preset configuration files:
+
+```bash
+uv run /bin/bash run_all.sh
+```
+
+You can also activate `.venv` (`source .venv/bin/activate`) and run `harnet` directly.
+
+Results and TensorBoard logs for all experiments are saved in `./results` and `./tb` (or the paths configured in your `.in` file).
 
 # About
 

@@ -1,0 +1,14 @@
+# Virtual environments
+.venv/
+
+# Python cache / build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+
+# Experiment outputs
+results/
+tb/

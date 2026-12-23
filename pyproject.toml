@@ -1,0 +1,36 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "HARNet"
+version = "0.1.0"
+description = "PyTorch implementation of the HARNet model for realized volatility forecasting."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE.md"]
+requires-python = ">=3.11"
+authors = [
+    { name = "Rafael Reisenhofer", email = "rafael.reisenhofer@uni-bremen.de" },
+    { name = "Xandro Bayer" },
+]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+]
+dependencies = [
+    "joblib",
+    "matplotlib",
+    "numpy",
+    "pandas",
+    "pydantic",
+    "scikit-learn",
+    "tensorboard",
+    "torch",
+]
+
+[project.scripts]
+harnet = "harnet.main:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/harnet"]
