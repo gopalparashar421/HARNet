@@ -1,13 +1,9 @@
-import importlib
-import json
 import logging
-from typing import List
 from dataclasses import field
-from datetime import datetime
 from pathlib import Path
+from typing import List, Union
 
 import pandas as pd
-import tensorflow as tf
 from pydantic.dataclasses import dataclass
 
 logger = logging.getLogger('harnet')
@@ -50,7 +46,7 @@ class HARNetCfg:
     # Save Paths
     tb_path: str = "./tb/"
     save_path: str = "./results/"
-    save_best_weights: bool = False
+    save_best_weights: Union[bool, str] = False
 
     # Misc
     run_eagerly: bool = False

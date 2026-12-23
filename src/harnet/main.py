@@ -8,16 +8,22 @@ import json
 import logging
 import os
 import shutil
+from dataclasses import asdict
 from pathlib import Path
 
 import pandas as pd
+import torch
+from torch.utils.tensorboard import SummaryWriter
 
-os.environ['TF_CPP_MIN_LOG_LEVEL'] = '3'
-import tensorflow as tf
-from pydantic.json import pydantic_encoder
-from tensorflow.python.keras import backend as K
-
-from harnet.model import scaler_from_cfg, model_from_cfg, get_loss, LRTensorBoard, MetricCallback, get_model_metrics
+from harnet.model import (
+    LRTensorBoard,
+    MetricCallback,
+    get_loss,
+    get_model_metrics,
+    get_optimizer,
+    model_from_cfg,
+    scaler_from_cfg,
+)
 from harnet.util import HARNetCfg, get_MAN_data, year_range_to_idx_range
 
 pd.options.display.float_format = '{:,e}'.format
@@ -43,7 +49,7 @@ def main():
     logger = logging.getLogger('harnet')
 
     logger.info(f"Initializing experiment {exp_name}: {cfg.epochs} ...")
-    logger.debug(json.dumps(cfg, indent=4, default=pydantic_encoder))
+    logger.debug(json.dumps(asdict(cfg), indent=4))
 
     save_path_curr = os.path.join(cfg.save_path, exp_name)
     tb_path_curr = os.path.join(cfg.tb_path, exp_name)
@@ -56,7 +62,7 @@ def main():
 
     # save full config
     with open(os.path.join(save_path_curr, "cfg_full.in"), 'w') as f:
-        json.dump(cfg, f, indent=4, default=pydantic_encoder)
+        json.dump(asdict(cfg), f, indent=4)
 
     # copy original config file
     shutil.copyfile(args.cfg, os.path.join(save_path_curr, os.path.basename(args.cfg)))
@@ -83,67 +89,97 @@ def main():
     model = model_from_cfg(cfg, ts_norm, scaler, idx_range_train)
 
     # fit model
-    if not model.is_tf_model:
+    if not model.is_torch_model:
         print(f"\n-- Fitting {exp_name}... --")
         model.fit(ts_norm.values[idx_range_train[0] - model.max_lag:idx_range_train[1], :])
         model.save(save_path_curr)
     else:
         print(f"\n-- Fitting {exp_name} with {cfg.epochs} epochs... --")
-        optimizer = tf.keras.optimizers.get(cfg.optimizer)
-        K.set_value(optimizer.lr, cfg.learning_rate)
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        model.to(device)
 
-        # hier richtige inp ts and prediction uebergeben
-        ts_norm_in = model.get_inp_ts(ts_norm.values)
+        optimizer = get_optimizer(cfg.optimizer, model.parameters(), lr=cfg.learning_rate)
+        loss_fn = get_loss(cfg.loss)
 
-        model.compile(optimizer=optimizer, loss=get_loss(cfg.loss), sample_weight_mode="temporal")
+        ts_norm_in = model.get_inp_ts(ts_norm.values).to(device)
 
-        callbacks = []
-        callbacks.append(LRTensorBoard(log_dir=tb_path_curr, profile_batch=0))
-        callbacks.append(MetricCallback(ts.to_numpy(), idx_range_train, idx_range_test, scaler, tb_path_curr,
-                                        save_best_weights=cfg.save_best_weights))
-        model.run_eagerly = cfg.run_eagerly
+        writer = SummaryWriter(log_dir=tb_path_curr)
+        lr_callback = LRTensorBoard(log_dir=tb_path_curr, optimizer=optimizer, writer=writer)
+        metric_callback = MetricCallback(
+            model,
+            ts.to_numpy(),
+            idx_range_train,
+            idx_range_test,
+            scaler,
+            tb_path_curr,
+            loss_fn=loss_fn,
+            save_best_weights=cfg.save_best_weights,
+            writer=writer,
+        )
 
-        if cfg.baseline_fit == 'WLS':
-            weights = 1 / model(ts_norm_in[:, idx_range_train[0] - model.max_lag:idx_range_train[1] - 1, :])
-        else:
-            weights = tf.ones_like(ts_norm_in[:, idx_range_train[0]:idx_range_train[1], :])
+        with torch.no_grad():
+            if cfg.baseline_fit == 'WLS':
+                model.eval()
+                weights = 1.0 / model(
+                    ts_norm_in[:, idx_range_train[0] - model.max_lag:idx_range_train[1] - 1, :]
+                )
+                weights = weights.detach()
+            else:
+                weights = torch.ones_like(ts_norm_in[:, idx_range_train[0]:idx_range_train[1], :])
 
         valid_batch_gen_idxs = list(
             range(idx_range_train[0] + model.max_lag, idx_range_train[1] - cfg.label_length + 1))
-        ds_fit = tf.data.Dataset.from_generator(
-            model.random_batch_generator(ts_norm_in[:, :idx_range_train[1], :], idx_range_train,
-                                         cfg.label_length,
-                                         cfg.batch_size, cfg.steps_per_epoch,
-                                         valid_batch_gen_idxs, weights),
-            (tf.float32, tf.float32, tf.float32), output_shapes=(
-                tf.TensorShape(
-                    [cfg.batch_size, model.max_lag + cfg.label_length - 1,
-                     model.channels_in]),
-                tf.TensorShape(
-                    [cfg.batch_size, cfg.label_length, model.channels_out]),
-                tf.TensorShape(
-                    [cfg.batch_size, cfg.label_length, model.channels_out])
-            ))
+        batch_gen = model.random_batch_generator(
+            ts_norm_in[:, :idx_range_train[1], :],
+            idx_range_train,
+            cfg.label_length,
+            cfg.batch_size,
+            cfg.steps_per_epoch,
+            valid_batch_gen_idxs,
+            weights,
+        )
 
-        history = model.fit(ds_fit, epochs=cfg.epochs, verbose=cfg.verbose,
-                            callbacks=callbacks)  # [TqdmCallback(verbose=1)]
+        history = {}
+        try:
+            for epoch in range(cfg.epochs):
+                metric_callback.on_epoch_begin(epoch, history)
 
-        # plot optimization
-        # dpv.plot_values(list(history.history.values()), None, fmt="-", logx=False,
-        #                 title_str="Optimization History for Model %s" % config.model.name,
-        #                 labels=list(history.history.keys()))
-        # plt.gcf().savefig(Path(save_path_curr + "/optimization.pdf"))
-        # model.summary()
-        chkpt_model = tf.train.Checkpoint(model=model)
-        chkpt_model.write(save_path_curr + "/model_params")
-        pd.DataFrame.from_dict(history.history).to_csv(save_path_curr + '/metrics_history.csv', index=False)
+                model.train()
+                epoch_loss = 0.0
+                num_steps = 0
+                for x_batch, y_batch, w_batch in batch_gen(training=True):
+                    x_batch = x_batch.to(device)
+                    y_batch = y_batch.to(device)
+                    w_batch = w_batch.to(device)
 
-    metrics_train = get_model_metrics(model, scaler, ts.to_numpy(), idx_range_train, prefix='train')  #
+                    optimizer.zero_grad()
+                    y_pred = model(x_batch)
+                    loss = torch.mean(loss_fn(y_batch, y_pred) * w_batch)
+                    loss.backward()
+                    optimizer.step()
+
+                    epoch_loss += loss.item()
+                    num_steps += 1
+
+                avg_loss = epoch_loss / max(num_steps, 1)
+                lr_callback.on_epoch_end(epoch, logs={'loss': avg_loss}, history=history)
+
+                if cfg.verbose and (epoch == 0 or (epoch + 1) % max(cfg.epochs // 10, 1) == 0 or epoch + 1 == cfg.epochs):
+                    print(f"Epoch {epoch + 1}/{cfg.epochs} - loss: {avg_loss:.6e}")
+
+            metric_callback.on_train_end()
+        finally:
+            writer.close()
+
+        torch.save(model.state_dict(), os.path.join(save_path_curr, "model_params.pt"))
+        pd.DataFrame.from_dict(history).to_csv(os.path.join(save_path_curr, 'metrics_history.csv'), index=False)
+
+    metrics_train = get_model_metrics(model, scaler, ts.to_numpy(), idx_range_train, prefix='train')
     df_metrics_train = pd.DataFrame(metrics_train, index=[cfg.model])
-    metrics_test = get_model_metrics(model, scaler, ts.to_numpy(), idx_range_test, prefix='test')  #
+    metrics_test = get_model_metrics(model, scaler, ts.to_numpy(), idx_range_test, prefix='test')
     df_metrics_test = pd.DataFrame(metrics_test, index=[cfg.model])
     df_metrics = pd.concat([df_metrics_train, df_metrics_test], axis=1)
     print("")
     print(df_metrics)
-    df_metrics.to_csv(save_path_curr + "/metrics.csv")
+    df_metrics.to_csv(os.path.join(save_path_curr, "metrics.csv"))
     print(f"\n-- Experiment finished. Results were saved to {save_path_curr} --\n")
